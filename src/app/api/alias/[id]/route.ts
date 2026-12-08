@@ -50,6 +50,7 @@ export async function PATCH(
   // confirmar
   const nombre = body.nombre?.trim();
   if (!nombre) return NextResponse.json({ error: 'Nombre requerido' }, { status: 400 });
+  if (nombre.length > 200) return NextResponse.json({ error: 'Nombre demasiado largo' }, { status: 400 });
 
   // Buscar producto existente por nombre (para no duplicar)
   let productoId: string;

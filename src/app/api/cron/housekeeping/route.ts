@@ -39,20 +39,19 @@ export async function GET(request: NextRequest) {
   let borradas = 0;
   let errores = 0;
 
-  for (const ticket of aLimpiar) {
-    const path = ticket.imagen_path as string;
-    const { error } = await service.storage.from('tickets').remove([path]);
+  if (aLimpiar.length > 0) {
+    const paths = aLimpiar.map((t) => t.imagen_path as string);
+    const { error } = await service.storage.from('tickets').remove(paths);
     if (error) {
-      // El archivo puede que ya no exista — no es crítico
-      errores++;
+      errores = paths.length;
+      console.error('[housekeeping] Error borrando imágenes en batch:', error.message);
     } else {
-      borradas++;
+      borradas = paths.length;
     }
-    // Marcar imagen como borrada independientemente del resultado de Storage
-    await service
-      .from('tickets')
-      .update({ imagen_path: null })
-      .eq('id', ticket.id as string);
+
+    // Marcar imagen_path como null en todos independientemente del resultado de Storage
+    const ids = aLimpiar.map((t) => t.id as string);
+    await service.from('tickets').update({ imagen_path: null }).in('id', ids);
   }
 
   // ---- 3. Marcar procesando>24h como error ----

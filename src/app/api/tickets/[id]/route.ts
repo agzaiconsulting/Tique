@@ -24,7 +24,8 @@ export async function DELETE(
 
   // Borrar imagen del Storage si existe
   if (ticket.imagen_path) {
-    await supabase.storage.from('tickets').remove([ticket.imagen_path]).catch(() => {});
+    const { error: removeErr } = await supabase.storage.from('tickets').remove([ticket.imagen_path]);
+    if (removeErr) console.error('[delete ticket] Error borrando imagen:', removeErr.message);
   }
 
   // ticket_lineas se borra en cascada (FK on delete cascade)

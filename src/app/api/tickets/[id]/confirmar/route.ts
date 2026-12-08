@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
+import { incrementarConfirmaciones } from '@/lib/alias';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,22 +46,7 @@ export async function POST(
 
     // Incrementar n_confirmaciones en los alias afectados
     const aliasIds = [...new Set(lineas.filter((l) => l.alias_id).map((l) => l.alias_id as string))];
-    if (aliasIds.length) {
-      const { data: aliases } = await service
-        .from('alias')
-        .select('id, n_confirmaciones, estado')
-        .in('id', aliasIds);
-
-      for (const a of aliases ?? []) {
-        const newCount = (a.n_confirmaciones as number) + 1;
-        const newEstado =
-          newCount >= 3 && a.estado !== 'confirmado' ? 'confirmado' : a.estado;
-        await service
-          .from('alias')
-          .update({ n_confirmaciones: newCount, estado: newEstado })
-          .eq('id', a.id);
-      }
-    }
+    await incrementarConfirmaciones(service, aliasIds);
   }
 
   // Marcar ticket como confirmado
@@ -69,9 +55,8 @@ export async function POST(
   // Borrar imagen del Storage (RF-15b)
   const imagenPath = ticket.imagen_path as string;
   if (imagenPath) {
-    await supabase.storage.from('tickets').remove([imagenPath]).catch(() => {
-      // No es crítico si falla el borrado
-    });
+    const { error: removeErr } = await supabase.storage.from('tickets').remove([imagenPath]);
+    if (removeErr) console.error('[confirmar] Error borrando imagen:', removeErr.message);
   }
 
   return NextResponse.json({ ok: true });

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
+import { incrementarConfirmaciones } from '@/lib/alias';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,24 +54,8 @@ export async function PATCH(
 
   await service.from('ticket_lineas').update(updatePayload).eq('id', id);
 
-  // Al confirmar individualmente: incrementar n_confirmaciones del alias
-  if (body.accion === 'confirmar' && linea.alias_id) {
-    const { data: alias } = await service
-      .from('alias')
-      .select('n_confirmaciones, estado')
-      .eq('id', linea.alias_id)
-      .single();
-
-    if (alias) {
-      const newCount = (alias.n_confirmaciones as number) + 1;
-      const newEstado =
-        newCount >= 3 && alias.estado !== 'confirmado' ? 'confirmado' : alias.estado;
-      await service
-        .from('alias')
-        .update({ n_confirmaciones: newCount, estado: newEstado })
-        .eq('id', linea.alias_id);
-    }
-  }
+  if (body.accion === 'confirmar' && linea.alias_id)
+    await incrementarConfirmaciones(service, [linea.alias_id as string]);
 
   return NextResponse.json({ ok: true });
 }

@@ -5,7 +5,7 @@ import { callVision, extractWords, buildRows, check, detectarFecha, detectarTota
 import { parseFilas, resolver, agruparVariantes } from '@/lib/dictionary';
 import { sugerirBatch } from '@/lib/ai';
 import { detectarCadena } from '@/../config/cadenas';
-import type { DictEntry, ResolverResult } from '@/lib/types';
+import type { DictEntry, ResolverResult, Sugerencia } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -21,21 +21,59 @@ const ALLOWED_TYPES = [
 type LineaResuelta = ReturnType<typeof agruparVariantes>[0] & {
   resolved: { estado: 'descartada' } | ResolverResult;
 };
+type ServiceClient = ReturnType<typeof createServiceClient>;
+
+// ── Helpers de procesamiento ────────────────────────────────────────────────────
+
+async function obtenerImagenBase64(service: ServiceClient, imagenPath: string): Promise<string> {
+  const { data: imgData, error } = await service.storage.from('tickets').download(imagenPath);
+  if (error || !imgData)
+    throw new Error(`Error descargando imagen: ${error?.message ?? 'sin datos'}`);
+  return Buffer.from(await imgData.arrayBuffer()).toString('base64');
+}
+
+type AliasCandidate = {
+  cadena: string; norm: string; estado: string; fuente: string;
+  confianza: number; sugerencia: Sugerencia; ejemplo: string;
+};
+
+async function upsertAliasIA(
+  service: ServiceClient,
+  candidatos: AliasCandidate[],
+  cadena: string,
+): Promise<Map<string, string>> {
+  const aliasIdByNorm = new Map<string, string>();
+  if (!candidatos.length) return aliasIdByNorm;
+
+  const norms = candidatos.map((c) => c.norm);
+  const { data: existentes } = await service
+    .from('alias').select('id,norm').eq('cadena', cadena).in('norm', norms);
+
+  for (const a of existentes ?? []) aliasIdByNorm.set(a.norm as string, a.id as string);
+
+  const normsExistentes = new Set((existentes ?? []).map((a) => a.norm as string));
+  const nuevos = candidatos.filter((c) => !normsExistentes.has(c.norm));
+  if (nuevos.length > 0) {
+    const { data: insertados } = await service.from('alias').insert(nuevos).select('id,norm');
+    for (const a of insertados ?? []) aliasIdByNorm.set(a.norm as string, a.id as string);
+  }
+
+  return aliasIdByNorm;
+}
 
 // ── Procesamiento en background ────────────────────────────────────────────────
 
-async function procesarTicket(ticketId: string, imageBase64: string) {
+async function procesarTicket(ticketId: string, imagenPath: string) {
   const service = createServiceClient();
 
   try {
-    // Idempotency guard: skip if already processed (e.g. after() called twice)
-    const { data: estado } = await service
-      .from('tickets')
-      .select('estado')
-      .eq('id', ticketId)
-      .single();
-    if (estado?.estado !== 'procesando') return;
+    // Idempotency guard: evita doble procesado si after() se llama dos veces
+    const { data: ticketState } = await service
+      .from('tickets').select('estado').eq('id', ticketId).single();
+    if (ticketState?.estado !== 'procesando') return;
 
+    // ── 1. OCR ──────────────────────────────────────────────────────────────
+    const imageBase64 = await obtenerImagenBase64(service, imagenPath);
     const visionResp = await callVision(imageBase64, 'default');
     const { words } = extractWords(visionResp);
     const filas = buildRows(words);
@@ -45,6 +83,7 @@ async function procesarTicket(ticketId: string, imageBase64: string) {
     const total = detectarTotal(filas);
     const lineas = parseFilas(filas);
 
+    // ── 2. Diccionario ───────────────────────────────────────────────────────
     const { data: aliasRows } = await service
       .from('alias')
       .select('id,cadena,norm,producto_id,estado,confianza,fmt,precio_min,precio_max,n_confirmaciones')
@@ -69,75 +108,34 @@ async function procesarTicket(ticketId: string, imageBase64: string) {
       resolved: l.descartado ? { estado: 'descartada' as const } : resolver(dict, l),
     }));
 
-    const sinIdentificar = lineasResueltas.filter(
-      (l) => !l.descartado && l.resolved.estado === 'sin_identificar',
-    );
+    // ── 3. IA para líneas sin identificar ───────────────────────────────────
     const uniqueMap = new Map<string, LineaResuelta>();
-    for (const l of sinIdentificar) {
-      const key = `${l.cadena}|${l.norm}`;
-      if (!uniqueMap.has(key)) uniqueMap.set(key, l);
+    for (const l of lineasResueltas) {
+      if (!l.descartado && (l.resolved as ResolverResult).estado === 'sin_identificar') {
+        const key = `${l.cadena}|${l.norm}`;
+        if (!uniqueMap.has(key)) uniqueMap.set(key, l);
+      }
     }
 
     const aiResults = await sugerirBatch(
       Array.from(uniqueMap.values()).map((l) => ({
-        norm: l.norm,
-        cadena: l.cadena,
-        precioMin: l.precio,
-        precioMax: l.precio,
+        norm: l.norm, cadena: l.cadena, precioMin: l.precio, precioMax: l.precio,
       })),
     );
 
-    type AliasInsert = {
-      cadena: string;
-      norm: string;
-      estado: string;
-      fuente: string;
-      confianza: number;
-      sugerencia: unknown;
-      ejemplo: string;
-    };
-    const candidatos: AliasInsert[] = Array.from(uniqueMap.values()).flatMap((l) => {
+    // ── 4. Upsert alias IA ───────────────────────────────────────────────────
+    const candidatos: AliasCandidate[] = Array.from(uniqueMap.values()).flatMap((l) => {
       const sug = aiResults.get(`${l.cadena}|${l.norm}`);
       if (!sug || sug.producto === 'NO_SE' || sug.producto === 'NO_PRODUCTO') return [];
-      return [
-        {
-          cadena: l.cadena,
-          norm: l.norm,
-          estado: 'sugerido_ia',
-          fuente: 'ia',
-          confianza: sug.confianza,
-          sugerencia: sug,
-          ejemplo: l.textoOriginal,
-        },
-      ];
+      return [{ cadena: l.cadena, norm: l.norm, estado: 'sugerido_ia', fuente: 'ia',
+                confianza: sug.confianza, sugerencia: sug, ejemplo: l.textoOriginal }];
     });
 
-    const aliasIdByNorm = new Map<string, string>();
-    if (candidatos.length > 0) {
-      const norms = candidatos.map((c) => c.norm);
-      const { data: existentes } = await service
-        .from('alias')
-        .select('id,norm')
-        .eq('cadena', cadena)
-        .in('norm', norms);
+    const aliasIdByNorm = await upsertAliasIA(service, candidatos, cadena);
 
-      const normsExistentes = new Set((existentes ?? []).map((a) => a.norm as string));
-      for (const a of existentes ?? []) aliasIdByNorm.set(a.norm as string, a.id as string);
-
-      const nuevos = candidatos.filter((c) => !normsExistentes.has(c.norm));
-      if (nuevos.length > 0) {
-        const { data: insertados } = await service
-          .from('alias')
-          .insert(nuevos)
-          .select('id,norm');
-        for (const a of insertados ?? []) aliasIdByNorm.set(a.norm as string, a.id as string);
-      }
-    }
-
+    // ── 5. Guardar líneas ────────────────────────────────────────────────────
     const lineasRows = lineasResueltas.map((l, i) => {
-      const aiKey = `${l.cadena}|${l.norm}`;
       const resolved = l.resolved as ResolverResult;
-
       let estado: 'auto' | 'sugerida' | 'sin_identificar' | 'descartada';
       if (l.descartado) {
         estado = 'descartada';
@@ -146,30 +144,18 @@ async function procesarTicket(ticketId: string, imageBase64: string) {
       } else if (resolved.estado === 'sugerida') {
         estado = 'sugerida';
       } else {
-        const sug = aiResults.get(aiKey);
-        estado =
-          sug && sug.producto !== 'NO_SE' && sug.producto !== 'NO_PRODUCTO'
-            ? 'sugerida'
-            : 'sin_identificar';
+        const sug = aiResults.get(`${l.cadena}|${l.norm}`);
+        estado = sug && sug.producto !== 'NO_SE' && sug.producto !== 'NO_PRODUCTO'
+          ? 'sugerida' : 'sin_identificar';
       }
-
-      const aliasId = resolved.aliasId ?? aliasIdByNorm.get(l.norm) ?? null;
-
       return {
-        ticket_id: ticketId,
-        orden: i,
-        texto_original: l.textoOriginal,
-        norm: l.norm,
-        alias_id: aliasId,
+        ticket_id: ticketId, orden: i,
+        texto_original: l.textoOriginal, norm: l.norm,
+        alias_id: resolved.aliasId ?? aliasIdByNorm.get(l.norm) ?? null,
         producto_id: resolved.productoId ?? null,
-        precio: l.precio,
-        precio_ref: l.precioRef ?? null,
-        cant: l.cant ?? null,
-        kg: l.kg ?? null,
-        eurkg: l.eurkg ?? null,
-        fmt: l.fmt ?? null,
-        estado,
-        motivo_descarte: l.motivoDescarte ?? null,
+        precio: l.precio, precio_ref: l.precioRef ?? null,
+        cant: l.cant ?? null, kg: l.kg ?? null, eurkg: l.eurkg ?? null,
+        fmt: l.fmt ?? null, estado, motivo_descarte: l.motivoDescarte ?? null,
       };
     });
 
@@ -177,16 +163,18 @@ async function procesarTicket(ticketId: string, imageBase64: string) {
       await service.from('ticket_lineas').insert(lineasRows);
     }
 
+    // Aviso si OCR no extrajo ningún producto (foto poco legible)
+    const avisos = [...checkResult.avisos];
+    if (lineasRows.filter((l) => l.estado !== 'descartada').length === 0) {
+      avisos.push('No se detectaron líneas de producto. Intenta con una foto más clara.');
+    }
+
     await service
       .from('tickets')
       .update({
-        cadena,
-        fecha: fecha ?? null,
-        total: total ?? null,
-        cuadra: checkResult.cuadra,
-        avisos: checkResult.avisos,
-        estado: 'revision',
-        ocr_json: visionResp,
+        cadena, fecha: fecha ?? null, total: total ?? null,
+        cuadra: checkResult.cuadra, avisos,
+        estado: 'revision', ocr_json: visionResp,
       })
       .eq('id', ticketId);
   } catch (err) {
@@ -230,7 +218,7 @@ export async function POST(request: NextRequest) {
     .from('tickets')
     .upload(imagenPath, fileBuffer, { contentType: file.type });
 
-  if (uploadError?.message?.toLowerCase().includes('bucket')) {
+  if (uploadError?.message?.toLowerCase()?.includes('bucket')) {
     await service.storage.createBucket('tickets', {
       public: false,
       fileSizeLimit: 50 * 1024 * 1024,
@@ -259,9 +247,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: `Error BD: ${insertError.message}` }, { status: 500 });
   }
 
-  // OCR + IA en background — la respuesta ya está enviada al cliente
-  const imageBase64 = Buffer.from(fileBuffer).toString('base64');
-  after(procesarTicket(ticketId, imageBase64));
+  // OCR + IA en background — sin retener el buffer en memoria de la request
+  after(procesarTicket(ticketId, imagenPath));
 
   return NextResponse.json({ id: ticketId });
 }
