@@ -7,13 +7,8 @@ export const dynamic = 'force-dynamic';
 // En desarrollo se puede llamar directamente con ?secret=<CRON_SECRET>
 function autorizado(request: NextRequest): boolean {
   const secret = process.env.CRON_SECRET;
-  if (!secret) return false; // sin secret configurado, bloqueado
-
-  const authHeader = request.headers.get('authorization');
-  if (authHeader === `Bearer ${secret}`) return true;
-
-  const qs = request.nextUrl.searchParams.get('secret');
-  return qs === secret;
+  if (!secret) return false;
+  return request.headers.get('authorization') === `Bearer ${secret}`;
 }
 
 export async function GET(request: NextRequest) {

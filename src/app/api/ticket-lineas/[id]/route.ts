@@ -19,14 +19,23 @@ export async function PATCH(
   if (body.accion !== 'confirmar' && body.accion !== 'rechazar' && body.accion !== 'eliminar')
     return NextResponse.json({ error: 'Acción inválida' }, { status: 400 });
 
-  // Verificar que la línea pertenece a un ticket del usuario (RLS en ticket_lineas)
   const { data: linea } = await supabase
     .from('ticket_lineas')
-    .select('id, estado, alias_id')
+    .select('id, estado, alias_id, ticket_id')
     .eq('id', id)
     .single();
 
   if (!linea) return NextResponse.json({ error: 'Línea no encontrada' }, { status: 404 });
+
+  // Explicit ownership: verify the parent ticket belongs to the user
+  const { data: ticketOwner } = await supabase
+    .from('tickets')
+    .select('id')
+    .eq('id', linea.ticket_id as string)
+    .eq('user_id', user.id)
+    .single();
+
+  if (!ticketOwner) return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
 
   const service = createServiceClient();
 

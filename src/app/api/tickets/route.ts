@@ -28,6 +28,14 @@ async function procesarTicket(ticketId: string, imageBase64: string) {
   const service = createServiceClient();
 
   try {
+    // Idempotency guard: skip if already processed (e.g. after() called twice)
+    const { data: estado } = await service
+      .from('tickets')
+      .select('estado')
+      .eq('id', ticketId)
+      .single();
+    if (estado?.estado !== 'procesando') return;
+
     const visionResp = await callVision(imageBase64, 'default');
     const { words } = extractWords(visionResp);
     const filas = buildRows(words);

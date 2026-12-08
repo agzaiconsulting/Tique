@@ -30,6 +30,44 @@ const SIN_TOTAL = [
   'PAN MOLDE 1,29',
 ];
 
+import { detectarFecha, detectarTotal } from './index';
+
+describe('detectarFecha', () => {
+  it('detecta formato DD/MM/AAAA', () => {
+    expect(detectarFecha(['MERCADONA', '30/10/2026', 'LECHE 0,68'])).toBe('2026-10-30');
+  });
+
+  it('detecta formato DD-MM-AAAA', () => {
+    expect(detectarFecha(['30-10-2026'])).toBe('2026-10-30');
+  });
+
+  it('detecta formato DD.MM.AAAA', () => {
+    expect(detectarFecha(['Fecha: 05.03.2025'])).toBe('2025-03-05');
+  });
+
+  it('devuelve null si no hay fecha', () => {
+    expect(detectarFecha(['TOTAL 1,97'])).toBeNull();
+  });
+});
+
+describe('detectarTotal', () => {
+  it('extrae importe de línea TOTAL', () => {
+    expect(detectarTotal(['LECHE 0,68', '*TOTAL 1,97'])).toBeCloseTo(1.97);
+  });
+
+  it('extrae importe de TOTALES', () => {
+    expect(detectarTotal(['TOTALES 5,00'])).toBeCloseTo(5.00);
+  });
+
+  it('devuelve null si no hay línea TOTAL', () => {
+    expect(detectarTotal(['LECHE 0,68', 'PAN 1,29'])).toBeNull();
+  });
+
+  it('devuelve null si TOTAL sin importe en la misma línea', () => {
+    expect(detectarTotal(['TOTAL', '1,97'])).toBeNull();
+  });
+});
+
 describe('check', () => {
   it('cuadra cuando suma = total', () => {
     const r = check(MERCADONA_OK);

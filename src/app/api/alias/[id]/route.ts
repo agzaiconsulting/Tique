@@ -26,6 +26,15 @@ export async function PATCH(
   if (!['confirmar', 'ignorar', 'restaurar'].includes(body.accion ?? ''))
     return NextResponse.json({ error: 'Acción inválida' }, { status: 400 });
 
+  // Verify user has encountered this alias through their own tickets (RLS-filtered)
+  const { data: propias } = await supabase
+    .from('ticket_lineas')
+    .select('id')
+    .eq('alias_id', id)
+    .limit(1);
+  if (!propias?.length)
+    return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
+
   const service = createServiceClient();
 
   if (body.accion === 'ignorar') {
@@ -51,7 +60,7 @@ export async function PATCH(
     .select('id, nombre')
     .ilike('nombre', nombre)
     .limit(1)
-    .single();
+    .maybeSingle();
 
   if (existing) {
     productoId = existing.id as string;

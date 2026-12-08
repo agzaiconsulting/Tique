@@ -17,6 +17,7 @@ export async function DELETE(
     .from('tickets')
     .select('id, imagen_path')
     .eq('id', id)
+    .eq('user_id', user.id)
     .single();
 
   if (!ticket) return NextResponse.json({ error: 'Ticket no encontrado' }, { status: 404 });
