@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
@@ -228,6 +228,17 @@ export default function ReviewClient({
   const [lineas, setLineas] = useState<LineaConSugerencia[]>(initialLineas);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
+  const [confirmandoBorrar, setConfirmandoBorrar] = useState(false);
+  const [borrando, setBorrando] = useState(false);
+
+  // Sync lineas state once background processing delivers real data via router.refresh()
+  const lineasSynced = useRef(initialLineas.length > 0);
+  useEffect(() => {
+    if (!lineasSynced.current && initialLineas.length > 0) {
+      lineasSynced.current = true;
+      setLineas(initialLineas);
+    }
+  }, [initialLineas]);
 
   useEffect(() => {
     if (ticket.estado !== 'procesando') return;
@@ -329,6 +340,20 @@ export default function ReviewClient({
     }
   }
 
+  async function borrarTicket() {
+    setBorrando(true);
+    try {
+      const res = await fetch(`/api/tickets/${ticket.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error();
+      router.push('/tickets');
+    } catch {
+      setError('No se pudo eliminar el ticket');
+      setConfirmandoBorrar(false);
+    } finally {
+      setBorrando(false);
+    }
+  }
+
   async function confirmarTicket() {
     setCargando(true);
     setError('');
@@ -370,8 +395,43 @@ export default function ReviewClient({
               {fmtEuros(ticket.total)}
             </span>
           )}
+          <button
+            onClick={() => setConfirmandoBorrar(true)}
+            aria-label="Eliminar ticket"
+            className="ml-1 w-8 h-8 flex items-center justify-center rounded-[10px] text-tq-ink2 hover:text-tq-coral-text hover:bg-tq-coral-soft transition-colors shrink-0"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} className="h-4.5 w-4.5">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+            </svg>
+          </button>
         </div>
       </div>
+
+      {/* Confirmación de borrado */}
+      {confirmandoBorrar && (
+        <div className="max-w-lg mx-auto px-4 pt-3">
+          <div className="rounded-[16px] bg-tq-coral-soft p-4 flex flex-col gap-3">
+            <p className="text-sm font-medium text-tq-coral-text">¿Eliminar este ticket?</p>
+            <p className="text-xs text-tq-coral-text/80">Se borrarán todas sus líneas. Esta acción no se puede deshacer.</p>
+            <div className="flex gap-2">
+              <button
+                onClick={borrarTicket}
+                disabled={borrando}
+                className="flex-1 h-9 rounded-[12px] bg-tq-coral-text text-white text-xs font-bold transition-opacity active:opacity-80 disabled:opacity-40"
+              >
+                {borrando ? 'Eliminando…' : 'Sí, eliminar'}
+              </button>
+              <button
+                onClick={() => setConfirmandoBorrar(false)}
+                disabled={borrando}
+                className="flex-1 h-9 rounded-[12px] border border-tq-line bg-tq-card text-xs font-medium text-tq-ink transition-opacity active:opacity-80 disabled:opacity-40"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="max-w-lg mx-auto px-4 pt-4">
         {/* Avisos si no cuadra */}
